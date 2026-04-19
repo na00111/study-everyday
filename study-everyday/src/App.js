@@ -1,28 +1,24 @@
 import { useState } from 'react';
+import React, { useRef } from "https://esm.sh/react@18";
+import ReactDOM from "https://esm.sh/react-dom@18";
 
-function App() {
-const [isLoggedIn, setIsLoggedIn] = useState(false);
-const handleClick = () => {
-    console.log("버튼이 클릭됨");
-    setIsLoggedIn(true);
-};
+const App = () => {
+  const buttonRef = useRef();
+  return(
+    <div className="box">
+      <h1>The Button has a ref</h1>  
+      <button
+        onClick={() => {
+          console.log(buttonRef.current);
+        }}
+        ref={buttonRef}
+        className="button">
+          Special Button
+       </button>
+    </div>
+  );
+}
 
-return ( 
-    <div style={{ padding: '20px' }}>
-        <h1>첫 로그인 앱</h1>
-    {isLoggedIn ? (
-        <div>
-            <p>환영함</p>
-            <button onClick={() => setIsLoggedIn(false)}>로그아웃</button>
-    </div>
-) : (
-    <div>
-        <p>로그인이 필요</p>
-        <button onClick={handleClick}>로그인하기</button>
-    </div>
-)
-}
-</div>
-);
-}
+ReactDOM.render(<App />,
+document.getElementById("root"))
 export default App;
