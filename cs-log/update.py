@@ -1,7 +1,8 @@
 """CS 픽셀 모험책의 학습 기록(JSON)을 날짜별 마크다운으로 만들고 커밋한다.
 
 사용법: python3 cs-log/update.py 기록.json [커밋 메시지 꼬리말 파일]
-공부한 날마다 커밋 하나를 만들고, 바뀐 것이 없으면 아무것도 하지 않는다.
+맞힌 퀴즈마다 커밋을 하나씩 만든다(푼 시각이 커밋 시각). 퀴즈 말고 다른 기록만 바뀌었으면
+그날 커밋 하나를 만들고, 바뀐 것이 없으면 아무것도 하지 않는다.
 """
 import datetime as dt, json, os, re, subprocess, sys
 from pathlib import Path
@@ -24,12 +25,41 @@ def num(x):
     return x if isinstance(x, int) and not isinstance(x, bool) and 0 <= x < 100000 else 0
 
 
-def day_page(date, d):
+QUIZ = json.loads((ROOT / "quiz.json").read_text(encoding="utf-8"))
+MAX_PER_DAY = 300
+
+
+def solved(d):
+    """'ca2.0@1705,...'를 푼 시각 순서의 [(문제 번호, 시, 분)]으로 바꾼다. 모르는 문제는 버린다."""
+    found, seen = [], set()
+    for part in str(d.get("quiz") or "").split(","):
+        m = re.fullmatch(r"([a-z]+\d+\.\d+)@([01]\d|2[0-3])([0-5]\d)", part)
+        if m and m[1] in QUIZ and m[1] not in seen:
+            seen.add(m[1])
+            found.append((m[1], m[2], m[3]))
+    return found[:MAX_PER_DAY]
+
+
+def recorded(page):
+    """이미 커밋한 문제들을 {번호: 줄}로 읽는다."""
+    if not page.exists():
+        return {}
+    return {m[1]: m[0] for m in re.finditer(r"^- .*<!-- (\S+) -->$", page.read_text(encoding="utf-8"), re.M)}
+
+
+def quiz_line(key, hh, mm):
+    title, question = (re.sub(r"([\\`*_\[\]<>|])", r"\\\1", x) for x in QUIZ[key])
+    return f"- {hh}:{mm} **{title}** {question} <!-- {key} -->"
+
+
+def day_page(date, d, lines=()):
     out = [f"# {date} CS 공부 기록", ""]
     out += [f"- {name}: {num(d.get(k))}{unit}" for k, name, unit in KIND if num(d.get(k))]
     done = [re.sub(r"[\[\]<>`\n|]", " ", str(t))[:60] for t in d.get("done") or []]
     if done:
         out += ["", "## 오늘 완료한 개념", ""] + [f"- {t}" for t in done]
+    if lines:
+        out += ["", "## 맞힌 퀴즈", "", *lines]
     return "\n".join(out) + "\n"
 
 
@@ -55,25 +85,33 @@ def main():
     today = dt.datetime.now(KST).date().isoformat()
     folder = ROOT / "days"
     folder.mkdir(exist_ok=True)
-    changed = []
+    jobs = []  # (날짜, 파일 내용, 커밋 제목, 커밋 시각)
     for date, d in sorted((log.get("days") or {}).items()):
         if not re.fullmatch(r"\d{4}-\d\d-\d\d", date) or date > today or not any(num(d.get(k)) for k, *_ in KIND):
             continue
-        page, text = folder / f"{date}.md", day_page(date, d)
-        if not page.exists() or page.read_text(encoding="utf-8") != text:
-            page.write_text(text, encoding="utf-8")
-            changed.append((date, d))
-    if not changed:
+        page = folder / f"{date}.md"
+        lines, text = recorded(page), page.read_text(encoding="utf-8") if page.exists() else ""
+        fresh = [q for q in solved(d) if q[0] not in lines]
+        for key, hh, mm in fresh:
+            lines[key] = quiz_line(key, hh, mm)
+            text = day_page(date, d, lines.values())
+            jobs.append((date, text, f"quiz: {QUIZ[key][0]} ({key})", f"{date}T{hh}:{mm}:00+09:00"))
+        if not fresh and text != day_page(date, d, lines.values()):
+            what = ", ".join(f"{name} {num(d.get(k))}{unit}" for k, name, unit in KIND if num(d.get(k)))
+            when = dt.datetime.now(KST).isoformat(timespec="seconds") if date == today else f"{date}T23:50:00+09:00"
+            jobs.append((date, day_page(date, d, lines.values()), f"study: {date} CS 공부 ({what})", when))
+    if not jobs:
         print("새로 공부한 기록이 없어 커밋하지 않았습니다.")
         return
-    (ROOT / "README.md").write_text(readme(log, {p.stem for p in folder.glob("*.md")}), encoding="utf-8")
-    for n, (date, d) in enumerate(changed):
-        git("add", f"cs-log/days/{date}.md", *(["cs-log/README.md"] if n == len(changed) - 1 else []))
-        what = ", ".join(f"{name} {num(d.get(k))}{unit}" for k, name, unit in KIND if num(d.get(k)))
-        when = dt.datetime.now(KST).isoformat(timespec="seconds") if date == today else f"{date}T23:50:00+09:00"
-        git("commit", "-m", f"study: {date} CS 공부 ({what})" + (f"\n\n{tail}" if tail else ""),
+    for n, (date, text, title, when) in enumerate(jobs):
+        (folder / f"{date}.md").write_text(text, encoding="utf-8")
+        git("add", f"cs-log/days/{date}.md")
+        if n == len(jobs) - 1:
+            (ROOT / "README.md").write_text(readme(log, {p.stem for p in folder.glob("*.md")}), encoding="utf-8")
+            git("add", "cs-log/README.md")
+        git("commit", "-m", title + (f"\n\n{tail}" if tail else ""),
             GIT_AUTHOR_NAME=AUTHOR[0], GIT_AUTHOR_EMAIL=AUTHOR[1], GIT_AUTHOR_DATE=when)
-        print("커밋:", date, what)
+    print(f"커밋 {len(jobs)}개:", ", ".join(sorted({j[0] for j in jobs})))
 
 
 main()
